@@ -148,30 +148,37 @@ export default function FileManagement() {
       const dedupedData = Array.from(seen.values());
 
 
-      // Try upsert with all columns; if Supabase rejects an unknown column,
-      // retry keeping only columns Supabase knows about (those in the first row's keys
-      // minus any that appear in the error message).
-      let { error } = await supabase.from(typeId).upsert(dedupedData);
+      // --- EXCLUSIVE DATA SOURCE ENFORCEMENT ---
+      // To ensure we use EXCLUSIVELY the uploaded dataset, we must clear 
+      // the existing records in Supabase before inserting the new ones.
+      // This prevents historical/cached data from polluting the generation.
+      
+      // 1. Delete all existing records for this type
+      const { error: deleteError } = await supabase.from(typeId).delete().neq(pk, '___non_existent_value___');
+      if (deleteError) throw new Error(`Failed to clear existing data: ${deleteError.message}`);
 
-      if (error && error.message && error.message.includes("Could not find the")) {
-        // Extract unknown column name from error message e.g. "Could not find the 'Foo' column"
-        const match = error.message.match(/Could not find the '([^']+)' column/g);
+      // 2. Insert new records (using insert instead of upsert for strictness)
+      let { error: insertError } = await supabase.from(typeId).insert(dedupedData);
+
+      if (insertError && insertError.message && insertError.message.includes("Could not find the")) {
+        // ... same bad column handling ...
+        const match = insertError.message.match(/Could not find the '([^']+)' column/g);
         const badCols = new Set(
           (match || []).map(m => m.replace("Could not find the '", "").replace("' column", ""))
         );
 
-        // Strip bad columns and retry
         const retryData = dedupedData.map(row => {
           const out = {};
           Object.entries(row).forEach(([k, v]) => { if (!badCols.has(k)) out[k] = v; });
           return out;
         });
 
-        const retry = await supabase.from(typeId).upsert(retryData);
+        const retry = await supabase.from(typeId).insert(retryData);
         if (retry.error) throw retry.error;
-      } else if (error) {
-        throw error;
+      } else if (insertError) {
+        throw insertError;
       }
+
 
 
       setUploadedFiles(prev => ({ ...prev, [typeId]: file.name }));
@@ -193,6 +200,27 @@ export default function FileManagement() {
     finally { setIsValidating(false); }
   };
 
+  const handleClearAll = async () => {
+    if (!window.confirm("Are you sure you want to delete ALL institutional data from the database? This cannot be undone.")) return;
+    
+    setIsValidating(true);
+    try {
+      for (const type of fileTypes) {
+        const pk = pkMap[type.id];
+        await supabase.from(type.id).delete().neq(pk, '___non_existent_value___');
+      }
+      setUploadedFiles({});
+      await validateData();
+      alert("All institutional data cleared successfully.");
+    } catch (e) {
+      console.error("Clear all failed:", e);
+      alert("Failed to clear some data.");
+    } finally {
+      setIsValidating(false);
+    }
+  };
+
+
   const fileCount = Object.keys(uploadedFiles).length;
   const isReady   = fileCount >= 5 && validation.valid;
 
@@ -212,6 +240,11 @@ export default function FileManagement() {
           {validation.errors.length > 0 && (
             <button onClick={handleAutoFix} className="px-6 py-3 rounded-xl font-black text-xs uppercase tracking-widest bg-[#cba25d] text-white hover:bg-[#b88f4a] shadow-lg shadow-[#cba25d]/20 transition-all">
               Auto-Fix Data
+            </button>
+          )}
+          {fileCount > 0 && (
+            <button onClick={handleClearAll} className="px-6 py-3 rounded-xl font-black text-xs uppercase tracking-widest bg-red-50 text-red-600 hover:bg-red-100 transition-all">
+              Clear All
             </button>
           )}
           <button onClick={validateData} className={`px-6 py-3 rounded-xl font-black text-xs uppercase tracking-widest bg-blue-50 text-[#1e3a8a] hover:bg-blue-100 transition-all ${isValidating ? "animate-pulse" : ""}`}>

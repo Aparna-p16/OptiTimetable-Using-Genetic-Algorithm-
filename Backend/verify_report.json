@@ -1,0 +1,27 @@
+{
+    "reports": [
+        {
+            "Division": "A",
+            "HardViolations": 0,
+            "SoftScore": 67,
+            "Converged": true,
+            "Generations": 29
+        },
+        {
+            "Division": "B",
+            "HardViolations": 0,
+            "SoftScore": 59,
+            "Converged": true,
+            "Generations": 28
+        },
+        {
+            "Division": "C",
+            "HardViolations": 0,
+            "SoftScore": 64,
+            "Converged": true,
+            "Generations": 32
+        }
+    ],
+    "all_zero_hc": true,
+    "minimized_sc": true
+}

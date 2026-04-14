@@ -16,9 +16,9 @@ export default function AdminLayout() {
     const [uploadedFiles, setUploadedFiles] = useState({});
 
     return (
-        <div className="flex min-h-screen bg-gray-50/50">
-            {/* Sidebar */}
-            <aside className="w-72 bg-white border-r border-gray-100 hidden md:block">
+        <div className="flex min-h-screen bg-gray-50/50 print:bg-white print:min-h-0">
+            {/* Sidebar - Hidden on Print */}
+            <aside className="w-72 bg-white border-r border-gray-100 hidden md:block print:hidden">
                 <div className="p-8">
                     <p className="text-xs font-black text-gray-400 uppercase tracking-widest mb-8">Admin Panel</p>
                     <nav className="space-y-4">
@@ -48,9 +48,9 @@ export default function AdminLayout() {
                 </div>
             </aside>
 
-            {/* Main Content */}
-            <main className="flex-1 p-8 md:p-12 overflow-y-auto">
-                <div className="max-w-6xl mx-auto">
+            {/* Main Content - Expanded on Print */}
+            <main className="flex-1 p-8 md:p-12 overflow-y-auto print:p-0 print:overflow-visible print:bg-white">
+                <div className="max-w-6xl mx-auto print:max-w-none">
                     <Outlet context={{ uploadedFiles, setUploadedFiles }} />
                 </div>
             </main>

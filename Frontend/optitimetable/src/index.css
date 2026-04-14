@@ -39,3 +39,49 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #b88f4a;
 }
+
+/* Global Print Styles */
+@media print {
+  @page {
+    margin: 0;
+    size: auto;
+  }
+
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* Force hide all admin panel related elements */
+  nav, 
+  aside, 
+  header, 
+  footer,
+  .print-hidden {
+    display: none !important;
+  }
+
+  /* Normalize main content for print */
+  main {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    overflow: visible !important;
+  }
+
+  /* Ensure the table is visible and high quality */
+  table {
+    border-collapse: collapse !important;
+    width: 100% !important;
+  }
+
+  /* Prevent page breaks inside the official template block */
+  .official-template {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+}

@@ -6,6 +6,8 @@ from fastapi import FastAPI, HTTPException, BackgroundTasks, Body
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 from supabase import create_client, Client
+from algorithm import load_data as algo_load_data
+from algorithm import count_hard_violations, soft_score
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -37,6 +39,7 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 # Job Status Tracker (In-memory for now)
 jobs: Dict[str, Any] = {}
+div_jobs: Dict[str, Any] = {}   # separate tracker for division jobs
 
 @app.get("/api/health")
 async def health_check():
@@ -111,7 +114,8 @@ async def validate_data():
             "break_slots_count": break_slots_count,
             "errors": errors,
             "warnings": warnings,
-            "counts": {"courses": len(courses), "rooms": len(rooms), "slots": len(slots)}
+            "counts": {"courses": len(courses), "rooms": len(rooms), "slots": len(slots)},
+            "all_timeslots": slots
         }
     except Exception as e:
         logger.error(f"Validation failed: {e}")
@@ -121,7 +125,7 @@ async def validate_data():
 async def migrate_data():
     """Bulk-classify courses, rooms, and timeslots using heuristics (3 upserts total)."""
     try:
-        # ── 1. Courses ──────────────────────────────────────────────────────────
+        # --- 1. Courses ----------------------------------------------------------
         courses = supabase.table('courses').select('*').execute().data
         course_updates = []
         for c in courses:
@@ -134,7 +138,7 @@ async def migrate_data():
         if course_updates:
             supabase.table('courses').upsert(course_updates).execute()
 
-        # ── 2. Rooms ────────────────────────────────────────────────────────────
+        # --- 2. Rooms ------------------------------------------------------------
         rooms = supabase.table('rooms').select('*').execute().data
         room_updates = []
         for r in rooms:
@@ -157,7 +161,7 @@ async def migrate_data():
         if room_updates:
             supabase.table('rooms').upsert(room_updates).execute()
 
-        # ── 3. Timeslots ────────────────────────────────────────────────────────
+        # --- 3. Timeslots --------------------------------------------------------
         slots = supabase.table('timeslots').select('*').execute().data
         slot_updates = []
         for s in slots:
@@ -207,6 +211,107 @@ async def activate_solution(id: str, run_id: str = Body(..., embed=True)):
         return {"status": "activated", "id": id}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+# --- Division Generation Endpoints --------------------------------------------
+
+@app.post("/api/generate-divisions")
+async def start_division_generation(
+    background_tasks: BackgroundTasks,
+    pop_size: int = Body(80, embed=True),
+    generations: int = Body(300, embed=True),
+):
+    """Start a GA run that generates independent timetables for Division A, B, C."""
+    job_id = str(uuid.uuid4())
+    div_jobs[job_id] = {
+        "status": "processing",
+        "progress": 0,
+        "log": [],
+        "division_results": {},
+    }
+    from algorithm import run_division_optimization
+    background_tasks.add_task(
+        run_division_optimization, job_id, div_jobs, pop_size, generations
+    )
+    return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/api/division-jobs/{job_id}/status")
+async def get_division_job_status(job_id: str):
+    if job_id not in div_jobs:
+        raise HTTPException(status_code=404, detail="Division job not found")
+    
+    # Check for table missing error in log
+    job = div_jobs[job_id]
+    if job.get("status") == "processing":
+        # Maybe check if we are stuck for too long or if there's an error in stdout
+        pass
+    return job
+
+
+@app.patch("/api/division-solutions/{id}/activate")
+async def activate_division_solution(id: str, run_id: str = Body(..., embed=True)):
+    try:
+        supabase.table('generated_solutions').update({"is_active": False}).eq("run_id", run_id).execute()
+        supabase.table('generated_solutions').update({"is_active": True}).eq("id", id).execute()
+        return {"status": "activated", "id": id}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/active-division-timetables")
+async def get_active_division_timetables():
+    """Return all active timetable solutions grouped by division."""
+    try:
+        data = supabase.table('generated_solutions').select('*').eq('is_active', True).execute().data
+        result = {}
+        for row in data:
+            tj = row.get('timetable_json', [])
+            if isinstance(tj, list) and tj:
+                div = tj[0].get('Division', 'Unknown')
+                result[div] = row
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@app.get("/api/best-division-timetables")
+async def best_division_timetables(top_k: int = 3):
+    try:
+        algo_load_data()
+        rows = supabase.table('generated_solutions') \
+            .select('*') \
+            .order('hc_violations', desc=False) \
+            .order('sc_score', desc=False) \
+            .limit(30) \
+            .execute().data
+        out = {"A": [], "B": [], "C": []}
+        for row in rows:
+            tj = row.get('timetable_json') or []
+            if not isinstance(tj, list) or not tj:
+                continue
+            for div in ["A", "B", "C"]:
+                sub = [i for i in tj if str(i.get("Division", "")).upper() == div]
+                if not sub:
+                    continue
+                chrom = [[(str(i.get("Course_ID","")).strip(),
+                           str(i.get("Instructor_ID","")).strip(),
+                           str(i.get("Room_No","")).strip(),
+                           str(i.get("Slot_ID","")).strip(),
+                           str(i.get("Batch_ID","")).strip())] for i in sub]
+                hc = count_hard_violations(chrom, div, set(), set())
+                sc = soft_score(chrom)
+                out[div].append({
+                    "source_id": row.get("id"),
+                    "division": div,
+                    "hc_violations": int(hc),
+                    "sc_score": int(sc),
+                    "timetable_json": sub,
+                })
+        for div in out:
+            out[div] = sorted(out[div], key=lambda r: (r["hc_violations"], r["sc_score"]))[:max(0, top_k)]
+        return out
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 
 if __name__ == "__main__":
     import uvicorn
